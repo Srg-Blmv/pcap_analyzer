@@ -1,5 +1,7 @@
 # 🛡 PCAP Analyzer 
 
+![Демо PCAP Analyzer в светлой теме](docs/demo.gif)
+
 ### Анализ происходит через: 
 - suricata
 - zeek
