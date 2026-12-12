@@ -1,4 +1,5 @@
 venv/
+__pycache__/
 data/
 .vscode/
 zeek_conf/Zeek-Intelligence-Feeds
@@ -7,3 +8,8 @@ GRAF.ipynb
 *.html
 zeek_to_sql.py
 lib/
+.streamlit/secrets.toml
+.streamlit/pt-fusion.enabled
+
+zeek_conf/pt-fusion.intel
+zeek_conf/pt-fusion/

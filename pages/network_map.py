@@ -1,17 +1,18 @@
 import pandas as pd
 import streamlit as st
 import graphviz
+import duckdb
 import os
 from pathlib import Path
 import json
 from pyvis.network import Network
 
 LOG_DIR = Path("data")
-folder = os.listdir(LOG_DIR)
+MAX_EDGES = 200
+from analysis_ui import investigation_filters, read_source, select_analysis
+from investigation import predicates
 
 st.set_page_config(layout="wide")
-st.subheader(f"Network map pcap: {st.session_state.key}")
-st.html("<hr></hr>")
 # static Graf
 
 
@@ -154,41 +155,41 @@ def dinamic_graf():
 
 
 def graph_download_buttons(dot, name):
-    # col1, col2 = st.columns(2)
-
-    # with col1:
-    svg_data = dot.pipe(format="svg")
     st.download_button(
         f"Скачать {name} SVG",
-        data=svg_data,
+        data=lambda: dot.pipe(format="svg"),
         file_name=f"{name.lower()}_network.svg",
         mime="image/svg+xml",
-        #mime="application/pdf"
+        on_click="ignore",
     )
-
-    # with col2:
-    pdf_data = dot.pipe(format="pdf")
     st.download_button(
         f"Скачать {name} PDF",
-        data=pdf_data,
+        data=lambda: dot.pipe(format="pdf"),
         file_name=f"{name.lower()}_network.pdf",
         mime="application/pdf",
+        on_click="ignore",
     )
 
 
+def connections(path, filters):
+    conditions, params = predicates(
+        filters, ('"id.orig_h"', '"id.resp_h"'), "proto", ("to_timestamp(ts)",),
+    )
+    where = "WHERE " + " AND ".join(conditions) if conditions else ""
+    with duckdb.connect() as db:
+        return db.execute(f"""
+            SELECT DISTINCT "id.orig_h", "id.resp_h", "id.resp_p", proto
+            FROM read_json(?, columns = {{"id.orig_h": 'VARCHAR', "id.resp_h": 'VARCHAR',
+                "id.resp_p": 'INTEGER', proto: 'VARCHAR', ts: 'DOUBLE'}})
+            {where}
+        """, [str(path), *params]).df()
 
 
 
-if 'key' not in st.session_state:
-    st.session_state.key = None
 
-def change_folden():
-    st.session_state.key =  st.session_state.new_folden
-
-select_folder = st.session_state.key
-st.selectbox("select folder", folder, on_change=change_folden, key='new_folden', index=None, placeholder="Выберети папку")
 
 st.set_page_config(layout="wide")
+select_folder = select_analysis(LOG_DIR)
 
 
 
@@ -198,27 +199,22 @@ st.caption("Если коннектов много, то отображение 
 if select_folder != None:
     zeek_con = Path(f'{LOG_DIR}/{select_folder}/zeek/conn.log')
 
-    data = []
-    with open(zeek_con) as f:
-        for line in f:
-            data.append(json.loads(line))
-
-        df = pd.json_normalize(data)
-        uniq_conn = df[["id.orig_h", "id.resp_h",
-                        "id.resp_p", "proto"]].drop_duplicates()
-        only_ipv4 = uniq_conn[
-            uniq_conn["id.orig_h"].str.contains(r'\.', na=False) &
-            uniq_conn["id.resp_h"].str.contains(r'\.', na=False)
+    filters = investigation_filters("map", select_folder, "Фильтры карты", ("ip", "protocol", "from", "to"))
+    df = read_source(zeek_con, connections, zeek_con, filters) if filters is not None else None
+    if df is not None and not df.empty:
+        only_ipv4 = df[
+            df["id.orig_h"].str.contains(r'\.', na=False) &
+            df["id.resp_h"].str.contains(r'\.', na=False)
         ]
 
-        only_tcp = only_ipv4.loc[uniq_conn["proto"] == 'tcp']
-        only_udp = only_ipv4.loc[uniq_conn["proto"] == 'udp']
+        only_tcp = only_ipv4.loc[only_ipv4["proto"] == 'tcp']
+        only_udp = only_ipv4.loc[only_ipv4["proto"] == 'udp']
 
         gr_tcp = only_tcp.groupby(['id.orig_h', 'id.resp_h']).agg(
-            {'id.resp_p': list}).reset_index()
+            {'id.resp_p': lambda ports: sorted(ports.dropna().tolist())}).reset_index()
 
         gr_udp = only_udp.groupby(['id.orig_h', 'id.resp_h']).agg(
-            {'id.resp_p': list}).reset_index()
+            {'id.resp_p': lambda ports: sorted(ports.dropna().tolist())}).reset_index()
 
 
         rank = st.radio(
@@ -231,8 +227,12 @@ if select_folder != None:
         )
 
 
-        dot_tcp = graf(gr_tcp, "IPv4 TCP", rank)
-        dot_udp = graf(gr_udp, "IPv4 UDP", rank)
+        st.caption(
+            f"Связи на карте: TCP {min(len(gr_tcp), MAX_EDGES)} из {len(gr_tcp)}, "
+            f"UDP {min(len(gr_udp), MAX_EDGES)} из {len(gr_udp)}."
+        )
+        dot_tcp = graf(gr_tcp.head(MAX_EDGES), "IPv4 TCP", rank)
+        dot_udp = graf(gr_udp.head(MAX_EDGES), "IPv4 UDP", rank)
 
 
 

@@ -1,18 +1,18 @@
-import ipaddress
 import json
 import os
 import re
 import subprocess
 from pathlib import Path
 
-import geoip2.database
 import pandas as pd
 import plotly.express as px
 import streamlit as st
 from streamlit_echarts import st_echarts
 
 LOG_DIR = Path("data")
-folder = os.listdir(LOG_DIR)
+from analysis_summary import search_public_ip
+from suricata_alerts import group_suricata_alerts
+from analysis_ui import read_source, select_analysis
 
 # берем файл и возвращаем DF
 
@@ -202,61 +202,6 @@ def ndpi_log(file):
 
 
 # Public IP
-def search_public_ip(ip_addrs):
-    # Search public IP
-    public_ip = []
-    reader = geoip2.database.Reader("db/GeoLite2-City.mmdb")
-    try:
-        for ip in ip_addrs:
-            w = ipaddress.ip_address(ip)
-
-            if (
-                not w.is_private
-                and not w.is_link_local
-                and not w.is_multicast
-                and not w.is_loopback
-            ):
-                try:
-                    response = reader.city(w)
-                except Exception as ex:
-                    public_ip.append(
-                        {
-                            "ip": str(w),
-                            "сity": "not found in db",
-                            "country": "404",
-                            "registered_country": "404",
-                        }
-                    )
-                try:
-                    city = response.city.names["en"]
-                except Exception:
-                    city = "-"
-                try:
-                    country = response.country.names["en"]
-                except Exception:
-                    country = "-"
-                try:
-                    registered_country = response.registered_country.names["en"]
-                except Exception:
-                    registered_country = "-"
-                public_ip.append(
-                    {
-                        "ip": str(w),
-                        "сity": city,
-                        "country": country,
-                        "registered_country": registered_country,
-                    }
-                )
-    finally:
-        reader.close()
-
-    df = pd.DataFrame(public_ip)
-    if df.empty:
-        return None
-    return df
-
-
-# NDPI обрабатываем d
 def ndpi_protocol_pie(protocols, col):
     # DPI Protocols
     height = "400px"
@@ -355,62 +300,11 @@ def suricata_get_anomaly(suricata_df):
 
 
 # suricata Alers
-def suricata_get_alerts(suricata_df):
-    df_alert = []
-    uniq_alert = []
-    # копируем только алерты
-    df_alert = suricata_df[suricata_df["event_type"] == "alert"].copy()
-    if df_alert.empty:
-        return None, None
-    else:
-        # Если в логах нет  полей такой создатим и напишем пустое значение
-        cols = [
-            "timestamp",
-            "src_ip",
-            "src_port",
-            "dest_ip",
-            "dest_port",
-            "proto",
-            "app_proto",
-            "alert.signature",
-            "alert.category",
-            "alert.severity",
-            "alert.signature_id",
-            "payload",
-        ]
-        for c in cols:
-            if c not in df_alert.columns:
-                df_alert[c] = ""
-
-        df_alert = df_alert[cols].reset_index(drop=True)
-
-        # Количество алертов в зависимости от критичности
-        suricata_alert_count = df_alert["alert.severity"].value_counts().sort_index()
-
-        # Переделываем из serial в DF
-        suricata_alert_count = suricata_alert_count.to_frame().reset_index()
-
-        # Уникальные алерты
-        # cчитаем строк в группе по которой делаем drop
-        counts = (
-            df_alert.groupby(["src_ip", "dest_ip", "alert.signature"])
-            .size()
-            .reset_index(name="count")
-        )
-
-        # Удаляем дубликаты ПО 3 ключам, но БЕРЁМ ВСЕ столбцы
-        uniq_alert = df_alert.drop_duplicates(
-            subset=["src_ip", "dest_ip", "alert.signature"]
-        ).reset_index(drop=True)
-
-        # Объединяем уникальные строки с колонкой с количеством
-        uniq_alert = uniq_alert.merge(
-            counts, on=["src_ip", "dest_ip", "alert.signature"]
-        ).sort_values("alert.severity")
-        # По скольку объеденили не по 5tupl Src портв дропнем
-        # uniq_alert.drop("src_port", axis=1, inplace=True)
-        # uniq_alert.drop("payload", axis=1, inplace=True)
-        return suricata_alert_count, uniq_alert
+def suricata_get_alert_counts(suricata_df):
+    alerts = suricata_df.loc[suricata_df["event_type"] == "alert"]
+    if alerts.empty or "alert.severity" not in alerts:
+        return None
+    return alerts["alert.severity"].value_counts().sort_index().to_frame().reset_index()
 
 
 def suricata_pie(suricata_alerts_count, col):
@@ -613,40 +507,23 @@ def ftp_files(folder_zeek):
 
 
 # ========= MAIN ===============
-if "key" not in st.session_state:
-    st.session_state.key = None
-
-
-def change_folden():
-    st.session_state.key = st.session_state.new_folden
-
-
-select_folder = st.session_state.key
-st.selectbox(
-    "select folder",
-    folder,
-    on_change=change_folden,
-    key="new_folden",
-    index=None,
-    placeholder="Выберети папку",
-)
-
 st.set_page_config(layout="wide")
+select_folder = select_analysis(LOG_DIR)
 
 
 if select_folder != None:
     # get data zeek
     folder_zeek = Path(f"{LOG_DIR}/{select_folder}/zeek/")
-    ip_addrs, dns = zeek(folder_zeek)
+    ip_addrs, dns = read_source(folder_zeek, zeek, default=(None, None))
 
     # ndpi
     ndpi_file = Path(f"{LOG_DIR}/{select_folder}/ndpi/ndpi_summary.log")
     ndpi_json = Path(f"{LOG_DIR}/{select_folder}/ndpi/ndpi.json")
-    ndpi_summary, protocols = ndpi(ndpi_file)
+    ndpi_summary, protocols = read_source(ndpi_file, ndpi, default=(None, pd.DataFrame()))
 
     # get data suricata
     suricata_file = f"{LOG_DIR}/{select_folder}/suricata/eve.json"
-    suricata_df = suricata_get_df(suricata_file)
+    suricata_df = read_source(suricata_file, suricata_get_df)
 
     st.subheader(f"Summary pcap: {st.session_state.key}")
     st.html("<hr></hr>")
@@ -656,23 +533,26 @@ if select_folder != None:
     ) = st.columns(2, border=True)
 
     # cтроим пирог протоколов
-    ndpi_protocol_pie(protocols, col1)
+    if not protocols.empty:
+        ndpi_protocol_pie(protocols, col1)
 
     # если датасет не пустой, и если если есть алерты строим пирог сурикаты
     if suricata_df is not None:
         fileinfo = suricata_get_fileinfo(suricata_df)
         suricata_anomaly = suricata_get_anomaly(suricata_df)
-        suricata_alerts_count, uniq_alert = suricata_get_alerts(suricata_df)
+        suricata_alerts_count = suricata_get_alert_counts(suricata_df)
+        uniq_alert = read_source(suricata_file, group_suricata_alerts)
         if suricata_alerts_count is not None:
             suricata_pie(suricata_alerts_count, col2)
+        if uniq_alert is not None and not uniq_alert.empty:
             st.badge(f"uniq suricata alert: {len(uniq_alert)}")
             st.caption(
-                "Уникальные алерты сукариты (5tuple + proto + app_proto + alert.signature)"
+                "Группы алертов по адресам, портам, протоколам и ID сигнатуры"
             )
             st.dataframe(
                 uniq_alert,
                 hide_index=True,
-                column_config={"payload": None, "src_port": None},
+
             )
         else:
             with col2:
@@ -691,7 +571,7 @@ if select_folder != None:
 
     # zeel IOC
 
-    zeek_intel = zeek_get_alerts(folder_zeek)
+    zeek_intel = read_source(folder_zeek / "intel.log", zeek_get_alerts, folder_zeek)
     if zeek_intel is not None:
         st.badge(f"Zeek IOC alert: {len(zeek_intel)}")
         st.dataframe(zeek_intel)
@@ -710,8 +590,9 @@ if select_folder != None:
     # Public IP
 
     if ip_addrs is not None:
-        df_public_ip = search_public_ip(ip_addrs)
-        if df_public_ip is not None:
+        df_public_ip = read_source(Path("db/GeoLite2-City.mmdb"),
+                                   lambda _: search_public_ip(ip_addrs))
+        if df_public_ip is not None and not df_public_ip.empty:
             with col2_public_ip:
                 st.badge(f"Public IP: {len(df_public_ip)}")
                 st.caption("Уникальные публичные IP адресса, GeoLite2 ")
@@ -771,11 +652,15 @@ if select_folder != None:
             content = f.read()
 
         with st.expander("clamAV summary", expanded=False):
-            st.code(content, language='text')
+            results, marker, totals = content.partition("----------- SCAN SUMMARY -----------")
+            visible = "".join(
+                line for line in results.splitlines(keepends=True) if not line.rstrip().endswith(": OK")
+            )
+            st.code(visible + marker + totals, language='text')
 
 
 
-    ndpi_json_session = ndpi_log(ndpi_json)
+    ndpi_json_session = read_source(ndpi_json, ndpi_log)
     if ndpi_json_session is not None:
         st.header("nDPI Risk sessions ")
         st.badge(f"{len(ndpi_json_session)}")

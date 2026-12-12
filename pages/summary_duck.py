@@ -16,7 +16,11 @@ import duckdb
 
 
 LOG_DIR = Path("data")
-folder = os.listdir(LOG_DIR)
+from suricata_alerts import group_suricata_alerts
+from analysis_ui import investigation_filters, read_source, select_analysis
+from capture_quality import show_capture_overview
+from analysis_summary import search_public_ip
+from investigation import ALERT_GROUP_FIELDS
 
 def ndpi(file):
     lines = file.read_text(errors="ignore").splitlines()
@@ -110,34 +114,6 @@ def ndpi_protocol_pie(protocols):
         st_echarts(options=options_ndpi, height=height)
 
 
-def suricata_uniq_alert(file):
-    query = f"""
-    SELECT
-        any_value("timestamp")    AS "timestamp",
-        src_ip,
-        dest_ip,
-        alert.signature,
-        any_value(alert.severity) AS "alert.severity",
-        any_value(src_port)       AS src_port,
-        any_value(dest_port)      AS dest_port,
-        any_value(proto)          AS proto,
-        any_value(app_proto)      AS app_proto,
-        any_value(alert.signature_id)   AS signature_id,
-        count(*) AS count
-    FROM read_json('{file}')
-    WHERE event_type = 'alert'
-    GROUP BY src_ip, dest_ip, alert.signature
-    ORDER BY "alert.severity", alert.signature
-    """
-
-    # Выполняем и сразу получаем DataFrame
-    try:
-        df = duckdb.sql(query).df()
-        return df
-    except:
-        return None
-
-
 def zeek_get_alerts(folder):
     intel_file = Path(f"{folder}/intel.log")
     if intel_file.is_file():
@@ -166,21 +142,19 @@ def zeek_get_alerts(folder):
 
 
 def select_all_from_parquet(file):
-    if file.is_file():
-        query = f"""
-            SELECT
-            *
-            FROM read_parquet('{file}')
-        """
-        try:
-            df = duckdb.sql(query).df()
-            return df
-        except Exception as ex:
-            print(ex)
-            return None
+    with duckdb.connect() as db:
+        return db.execute("SELECT * FROM read_parquet(?)", [str(file)]).df()
 
-    else:
-        return None
+
+def json_query(path, sql="SELECT * FROM read_json(?, format = 'newline_delimited')", *params):
+    with duckdb.connect() as db:
+        return db.execute(sql, [str(path), *params]).df()
+
+
+def show_table(label, data):
+    if data is not None and not data.empty:
+        st.subheader(label)
+        st.dataframe(data, hide_index=True)
 
 
 
@@ -205,32 +179,16 @@ def uniq_col(file,col):
 
 
 # ========= MAIN ===============
-if "key" not in st.session_state:
-    st.session_state.key = None
-
-
-def change_folden():
-    st.session_state.key = st.session_state.new_folden
-
-
-select_folder = st.session_state.key
-st.selectbox(
-    "select folder",
-    folder,
-    on_change=change_folden,
-    key="new_folden",
-    index=None,
-    placeholder="Выберети папку",
-)
-
 st.set_page_config(layout="wide")
+select_folder = select_analysis(LOG_DIR)
 
 
 if select_folder != None:
-
     folder_zeek = Path(f"{LOG_DIR}/{select_folder}/zeek/")
 
     suricata_file = f"{LOG_DIR}/{select_folder}/suricata/eve.json"
+    _, manifest = st.session_state.analysis_selection
+    show_capture_overview(LOG_DIR / select_folder, manifest or {})
 
 
 
@@ -239,28 +197,41 @@ if select_folder != None:
     # NDPI
     ndpi_file = Path(f"{LOG_DIR}/{select_folder}/ndpi/ndpi_summary.log")
     ndpi_json = Path(f"{LOG_DIR}/{select_folder}/ndpi/ndpi.json")
-    ndpi_summary, protocols = ndpi(ndpi_file)
-    ndpi_protocol_pie(protocols)
+    ndpi_summary, protocols = read_source(ndpi_file, ndpi, default=(None, pd.DataFrame()))
+    if not protocols.empty:
+        ndpi_protocol_pie(protocols)
 
 
 
     # УНИКАЛЬНЫЕ АЛЕРТЫ СУРИКАТА
-    df_suricata_uniq_alert = suricata_uniq_alert(suricata_file)
+    filters = investigation_filters("summary", select_folder, "Фильтры алертов Suricata")
+    df_suricata_uniq_alert = (
+        read_source(suricata_file, lambda path: group_suricata_alerts(path, filters))
+        if filters is not None else None
+    )
     if df_suricata_uniq_alert is not None:
         st.badge(f"uniq suricata alert: {len(df_suricata_uniq_alert)}")
         st.caption(
-            "Уникальные алерты сукариты (5tuple + proto + app_proto + alert.signature)"
+            "Группы алертов по адресам, портам, протоколам и ID сигнатуры"
         )
-        st.dataframe(
+        selected_group = st.dataframe(
             df_suricata_uniq_alert,
             hide_index=True,
-            height= 600
-            #column_config={"payload": None, "src_port": None},
+            height=600,
+            key=f"alert_groups:{select_folder}:{filters}",
+            on_select="rerun",
+            selection_mode="single-row",
         )
+        if selected_group.selection.rows and st.button("Открыть события группы"):
+            group = df_suricata_uniq_alert.iloc[selected_group.selection.rows[0]].to_dict()
+            st.session_state[f"alert_group:{select_folder}"] = {
+                name: group[name] if pd.notna(group[name]) else None for name in ALERT_GROUP_FIELDS
+            }
+            st.switch_page("pages/logs.py")
 
     # ZEEK
 
-    zeek_intel = zeek_get_alerts(folder_zeek)
+    zeek_intel = read_source(folder_zeek / "intel.log", zeek_get_alerts, folder_zeek)
     if zeek_intel is not None:
         st.badge(f"Zeek IOC alert: {len(zeek_intel)}")
         st.caption(
@@ -277,7 +248,14 @@ if select_folder != None:
 
 
     dns_uniq_parquet = Path(f"{LOG_DIR}/{select_folder}/summary/uniq_dns.parquet")
-    dns = select_all_from_parquet(dns_uniq_parquet)
+    if dns_uniq_parquet.is_file():
+        dns = read_source(dns_uniq_parquet, select_all_from_parquet)
+    else:
+        dns = read_source(folder_zeek / "dns.log", lambda path: json_query(path, """
+            SELECT DISTINCT query, qtype_name, rcode_name, array_to_string(answers, ', ') AS answers
+            FROM read_json(?, columns = {query: 'VARCHAR', qtype_name: 'VARCHAR',
+                rcode_name: 'VARCHAR', answers: 'VARCHAR[]'})
+        """))
     if dns is not None:
         with col1_dns:
             st.badge(f"DNS: {len(dns)}")
@@ -286,7 +264,15 @@ if select_folder != None:
 
 
     public_ip_parquet = Path(f"{LOG_DIR}/{select_folder}/summary/public_ip.parquet")
-    public_ip = select_all_from_parquet(public_ip_parquet)
+    if public_ip_parquet.is_file():
+        public_ip = read_source(public_ip_parquet, select_all_from_parquet)
+    else:
+        public_ip = read_source(folder_zeek / "conn.log", lambda path: search_public_ip(
+            json_query(path, """
+                SELECT DISTINCT unnest(["id.orig_h", "id.resp_h"]) AS ip
+                FROM read_json(?, columns = {"id.orig_h": 'VARCHAR', "id.resp_h": 'VARCHAR'})
+            """)["ip"].dropna()
+        ))
     if public_ip is not None:
         with col2_public_ip:
             st.badge(f"Public IP: {len(public_ip)}")
@@ -297,10 +283,53 @@ if select_folder != None:
 
 
     http_files_parquet = Path(f"{LOG_DIR}/{select_folder}/summary/http_files.parquet")
-    http_files = select_all_from_parquet(http_files_parquet)
+    files_log = folder_zeek / "files.log"
+    file_protocols = read_source(files_log, lambda path: json_query(path, """
+        SELECT DISTINCT source FROM read_json(?, columns = {source: 'VARCHAR'})
+    """))
+    if file_protocols is not None and "FTP_DATA" in file_protocols["source"].values:
+        ftp = read_source(folder_zeek / "ftp.log", lambda path: json_query(path, """
+            SELECT ftp.*, files.analyzers, files.duration, files.sha1
+            FROM read_json(?) AS ftp
+            JOIN read_json(?, columns = {fuid: 'VARCHAR', source: 'VARCHAR', analyzers: 'VARCHAR[]',
+                 duration: 'DOUBLE', sha1: 'VARCHAR'}) AS files USING (fuid)
+            WHERE files.source = 'FTP_DATA'
+        """, str(files_log)))
+        show_table("Файлы FTP", ftp)
+    http_files = read_source(http_files_parquet, select_all_from_parquet)
+    if http_files is None and file_protocols is not None and "HTTP" in file_protocols["source"].values:
+        http_files = read_source(folder_zeek / "http.log", lambda path: json_query(path, """
+            WITH http AS (
+                SELECT h.* EXCLUDE (resp_fuids, resp_mime_types, filename),
+                       unnest(resp_fuids) AS fuid, unnest(resp_mime_types) AS mime_type,
+                       unnest(CASE WHEN json_type(filename) = 'ARRAY' THEN filename::VARCHAR[]
+                                   WHEN filename IS NOT NULL THEN [json_extract_string(filename, '$')] END)
+                           AS file_name,
+                       'download' AS direction
+                FROM read_json(?, columns = {"id.orig_h": 'VARCHAR', "id.resp_h": 'VARCHAR',
+                    "id.resp_p": 'INTEGER', method: 'VARCHAR', host: 'VARCHAR', uri: 'VARCHAR',
+                    status_code: 'INTEGER', resp_fuids: 'VARCHAR[]', resp_mime_types: 'VARCHAR[]',
+                    filename: 'JSON'}) h
+                UNION ALL
+                SELECT h.* EXCLUDE (orig_fuids, orig_mime_types, orig_filenames),
+                       unnest(orig_fuids) AS fuid, unnest(orig_mime_types) AS mime_type,
+                       unnest(CASE WHEN json_type(orig_filenames) = 'ARRAY' THEN orig_filenames::VARCHAR[]
+                                   WHEN orig_filenames IS NOT NULL THEN [json_extract_string(orig_filenames, '$')] END)
+                           AS file_name,
+                       'upload' AS direction
+                FROM read_json(?, columns = {"id.orig_h": 'VARCHAR', "id.resp_h": 'VARCHAR',
+                    "id.resp_p": 'INTEGER', method: 'VARCHAR', host: 'VARCHAR', uri: 'VARCHAR',
+                    status_code: 'INTEGER', orig_fuids: 'VARCHAR[]', orig_mime_types: 'VARCHAR[]',
+                    orig_filenames: 'JSON'}) h
+            )
+            SELECT http.*, files.analyzers, files.duration, files.sha1
+            FROM http JOIN read_json(?, columns = {fuid: 'VARCHAR', source: 'VARCHAR',
+                analyzers: 'VARCHAR[]', duration: 'DOUBLE', sha1: 'VARCHAR'}) AS files USING (fuid)
+            WHERE files.source = 'HTTP'
+        """, str(path), str(files_log)))
     if http_files is not None:
         st.badge("http uniq mime types:", color="orange")
-        st.write(", ".join(map(str, uniq_col(http_files_parquet, "mime_type").squeeze().tolist())))
+        st.write(", ".join(map(str, http_files["mime_type"].drop_duplicates().tolist())))
         st.badge(f"http files: {len(http_files)}")
         st.dataframe(http_files, hide_index=True)
 
@@ -313,20 +342,47 @@ if select_folder != None:
     if clamAV_log_file:
         with open(clamAV_log, 'r', encoding='utf-8') as f:
             content = f.read()
-        lines = content.strip().splitlines()          # output — весь текст summary
-        infected = int(lines[-6].split(":")[1].strip())
-        st.badge(f"clamAV infected: {infected}")
+        infected = next((line for line in content.splitlines()
+                         if line.startswith("Infected files:")), None)
+        if infected is not None:
+            st.badge(infected)
 
         with st.expander("clamAV summary", expanded=False):
-            st.code(content, language='text')
+            results, marker, totals = content.partition("----------- SCAN SUMMARY -----------")
+            visible = "".join(
+                line for line in results.splitlines(keepends=True)
+                if not line.rstrip().endswith((": OK", ": Empty file"))
+            )
+            st.code(visible + marker + totals, language='text')
 
 
 
     ndpi_file_parquet = Path(f"{LOG_DIR}/{select_folder}/summary/ndpi_risk_session.parquet")
-    ndpi_df = select_all_from_parquet(ndpi_file_parquet)
+    ndpi_df = read_source(ndpi_file_parquet, select_all_from_parquet)
     if ndpi_df is not None:
         st.badge(f"ndpi risk session: {len(ndpi_df)}")
         st.dataframe(ndpi_df, hide_index=True)
+    elif not ndpi_file_parquet.is_file():
+        show_table("Сессии nDPI", read_source(ndpi_json, lambda path: json_query(path, """
+            SELECT vlan_id, src_ip, dest_ip, src_port, dst_port, proto AS "L3-L4", duration,
+                   ndpi->>'proto' AS ndpi_proto, ndpi->>'proto_by_ip' AS proto_by_ip,
+                   coalesce(array_to_string(list_transform(json_keys(ndpi->'flow_risk'),
+                       key -> json_extract_string(json_extract(ndpi->'flow_risk', key), 'risk')),
+                       ', '), 'None') AS risks
+            FROM read_json(?, columns = {vlan_id: 'INTEGER', src_ip: 'VARCHAR', dest_ip: 'VARCHAR',
+                src_port: 'INTEGER', dst_port: 'INTEGER', proto: 'VARCHAR', duration: 'DOUBLE', ndpi: 'JSON'})
+        """)))
+
+    suricata_details = read_source(suricata_file, lambda path: json_query(path, """
+        SELECT json, json_extract_string(json, 'event_type') AS event_type
+        FROM read_ndjson_objects(?)
+        WHERE json_extract_string(json, 'event_type') IN ('fileinfo', 'anomaly')
+    """))
+    if suricata_details is not None:
+        for event_type, label in (("fileinfo", "Файлы Suricata"), ("anomaly", "Аномалии Suricata")):
+            events = suricata_details.loc[suricata_details["event_type"] == event_type, "json"]
+            show_table(label, pd.json_normalize(events.map(json.loads)))
+    show_table("Аномалии Zeek", read_source(folder_zeek / "weird.log", json_query))
 
 
 

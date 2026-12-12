@@ -12,20 +12,12 @@ import subprocess
 
 
 LOG_DIR = Path("data")
-folder = os.listdir(LOG_DIR)
+from analysis_ui import read_source, select_analysis
 
 
 # ========= MAIN ===============
-if 'key' not in st.session_state:
-    st.session_state.key = None
-
-def change_folden():
-    st.session_state.key =  st.session_state.new_folden
-
-select_folder = st.session_state.key
-st.selectbox("select folder", folder, on_change=change_folden, key='new_folden', index=None, placeholder="Выберети папку")
-
 st.set_page_config(layout="wide")
+select_folder = select_analysis(LOG_DIR)
 
 
 def get_ip_dialog(folder):
@@ -79,7 +71,9 @@ if select_folder != None:
     #col1, col2, = st.columns(2, border=True)
 
 
-    ipv4_dialog, uniq_vendor= get_ip_dialog(folder_tshark)
+    ipv4_dialog, uniq_vendor= read_source(
+        folder_tshark / "ipv4_dialog.csv", get_ip_dialog, folder_tshark, default=(None, None)
+    )
     if ipv4_dialog is not None and uniq_vendor is not None:
         st.badge(f"ip + mac  : {len(ipv4_dialog)}")
         st.dataframe(ipv4_dialog)

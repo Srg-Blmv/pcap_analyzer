@@ -1,194 +1,157 @@
-import pandas as pd
-import streamlit as st
-import json
-import os
+from functools import partial
 from pathlib import Path
-import geoip2.database
-import ipaddress
-import re
-from streamlit_echarts import st_echarts
+
 import duckdb
+import streamlit as st
+
+from analysis_ui import read_source, select_analysis
+from investigation import ALERT_GROUP_FIELDS
+
 
 LOG_DIR = Path("data")
-folder = os.listdir(LOG_DIR)
+ALERT_COLUMNS = [
+    "timestamp", "src_ip", "src_port", "dest_ip", "dest_port", "proto", "app_proto",
+    "alert.signature", "alert.category", "alert.severity", "alert.signature_id", "payload",
+]
 
 
+def identifier(name):
+    return '"' + name.replace('"', '""') + '"'
 
 
-
-def suricata(file):
-    # Читаем eve.json построчно
-    data = []
-    df_alert = []
-    severity_counts = []
-
-    with open(file) as f:
-        for line in f:
-            data.append(json.loads(line))
-
-    # # Превращаем в DataFrame
-    df = pd.json_normalize(data)  # нормализует вложенные поля
-    df_alert = df[df["event_type"] == "alert"].copy()
-
-    cols = [
-        "timestamp",
-        "src_ip",
-        "src_port",
-        "dest_ip",
-        "dest_port",
-        "proto",
-        "app_proto",
-        "alert.signature",
-        "alert.category",
-        "alert.severity",
-        "alert.signature_id",
-        "payload",
-    ]
-    # Если в сурикате нет такой создатим и напишем пустое значение
-    for c in cols:
-        if c not in df_alert.columns:
-            df_alert[c] = ""
-
-    df_alert = df_alert[cols].reset_index(drop=True)
-
-    # Количество алертов в зависимости от критичности
-    severity_counts = df_alert["alert.severity"].value_counts().sort_index()
-
-    return df, df_alert, severity_counts
+def event_projection(fields, flatten, parents=()):
+    for name, datatype in fields:
+        path = (*parents, name)
+        if flatten and datatype.id == "struct":
+            yield from event_projection(datatype.children, flatten, path)
+        else:
+            column = ".".join(map(identifier, path))
+            if datatype.id in {"array", "list", "map", "struct"}:
+                column = f"CAST(to_json({column}) AS VARCHAR)"
+            yield f"{column} AS {identifier('.'.join(path))}"
 
 
-# def zeek(folder):
-#     # ZEEK
-#     result = []
-#     for file in folder.iterdir():
-#         if file.is_file():
-#             data = []
-#             with open(file) as f:
-#                 for line in f:
-#                     data.append(json.loads(line))
-#             df = pd.json_normalize(data)
-#
-#             result.append({"file_name": file.name, "df": df})
-#     return result
+def read_json_log(path):
+    with duckdb.connect() as db:
+        source = db.read_json(str(path), format="newline_delimited", sample_size=-1)
+        fields = list(zip(source.columns, source.types))
+        schema = {name: str(datatype) for name, datatype in fields}
+        flatten = path.name == "eve.json"
+        if flatten and "timestamp" in schema:
+            schema["timestamp"] = "VARCHAR"
+        projection = ", ".join(event_projection(fields, flatten))
+        return db.execute(
+            f"SELECT {projection} FROM read_json(?, format = 'newline_delimited', columns = ?)",
+            [str(path), schema],
+        ).df()
 
-def select_all_from_json(file):
-    query = f"""
-        SELECT
-        *
-        FROM read_json('{file}')
-    """
+
+def read_text_log(path):
+    with duckdb.connect() as db:
+        return db.execute("SELECT content FROM read_text(?)", [str(path)]).fetchone()[0]
+
+
+def clamav_file_results(path):
+    results = {}
     try:
-        df = duckdb.sql(query).df()
-        return df
-    except Exception as ex:
-        print(ex)
-        return None
+        with path.open(encoding="utf-8", errors="replace") as log:
+            for line in log:
+                _, source, entry = line.partition("/extract_files/")
+                name, separator, result = entry.rstrip().partition(": ")
+                if not source or not separator or not result:
+                    continue
+                if result == "OK":
+                    result = "Угроз не обнаружено"
+                elif result.endswith(" FOUND"):
+                    result = f"Угроза · {result.removesuffix(' FOUND')}"
+                elif result == "ERROR" or result.endswith(" ERROR"):
+                    detail = result.removesuffix("ERROR").rstrip()
+                    result = f"Ошибка проверки · {detail}" if detail else "Ошибка проверки"
+                results[name] = result
+    except FileNotFoundError:
+        pass
+    return results
 
 
-def zeek(folder):
-    # ZEEK
-    result = []
-    for file in folder.iterdir():
-        if file.is_file():
-            df = select_all_from_json(file)
-            result.append({"file_name": file.name, "df": df})
-    return result
+def read_extracted_file(path):
+    if path.resolve() != path.absolute() or not path.is_file():
+        raise OSError("Извлечённый файл недоступен.")
+    return path.read_bytes()
 
 
+def show_extracted_files(directory):
+    folder = directory / "zeek" / "extract_files"
+    if not folder.is_dir() or folder.resolve() != folder.absolute():
+        st.caption("Извлечённых файлов нет.")
+        return
+    files = sorted(path for path in folder.iterdir() if not path.is_symlink() and path.is_file())
+    if not files:
+        st.caption("Извлечённых файлов нет.")
+        return
+    try:
+        results = clamav_file_results(directory / "clamav.log")
+    except OSError:
+        st.caption("Журнал ClamAV недоступен.")
+        results = {}
+    selection = st.dataframe(
+        [{"Файл": path.name, "ClamAV": results.get(path.name, "Нет результата")} for path in files],
+        hide_index=True, selection_mode="single-row", on_select="rerun",
+        key=f"extracted_file_selection:{directory.name}",
+    )
+    rows = selection.selection.rows
+    if not rows or not 0 <= rows[0] < len(files):
+        st.caption("Выберите строку, чтобы скачать файл.")
+        return
+    path = files[rows[0]]
+    st.download_button(
+        "Скачать", data=partial(read_extracted_file, path), file_name=path.name,
+        mime="application/octet-stream", icon=":material/download:", on_click="ignore",
+    )
 
-
-
-
-def ndpi(file):
-
-    with open(file, 'r', encoding='utf-8') as f:
-        content = f.read()
-    return content
-
-
-def ndpi_full(file):
-    df = pd.read_json(file, lines=True)
-    return df
-
-
-if 'key' not in st.session_state:
-    st.session_state.key = None
-def change_folden():
-    st.session_state.key =  st.session_state.new_folden
-
-select_folder = st.session_state.key
-st.selectbox("select folder", folder, on_change=change_folden, key='new_folden', index=None, placeholder="Выберети папку")
 
 st.set_page_config(layout="wide")
+selected = select_analysis(LOG_DIR)
+if selected is not None:
+    directory = LOG_DIR / selected
+    st.subheader("Suricata")
+    events = read_source(directory / "suricata/eve.json", read_json_log)
+    if events is not None:
+        alerts = events.loc[events["event_type"].eq("alert")] if "event_type" in events else events.iloc[:0]
+        alerts = alerts.reindex(columns=ALERT_COLUMNS)
+        group_key = f"alert_group:{selected}"
+        group = st.session_state.get(group_key)
+        with st.expander("alert only", expanded=group is not None):
+            if group is not None:
+                st.caption(f"Группа Suricata · SID {group['signature_id']}")
+                st.button("Показать все алерты", on_click=st.session_state.pop, args=(group_key, None))
+                for name in ALERT_GROUP_FIELDS:
+                    column = "alert.signature_id" if name == "signature_id" else name
+                    value = group[name]
+                    alerts = alerts.loc[alerts[column].isna() if value is None else alerts[column].eq(value)]
+            st.dataframe(alerts.reset_index(drop=True), height=700)
+        with st.expander("all event"):
+            st.dataframe(events, height=700)
 
-
-if select_folder != None:
-
-    # get data zeek
-    folder_zeek = Path(f"{LOG_DIR}/{select_folder}/zeek/")
-    zeek_logs  = zeek(folder_zeek)
-
-    # ndpi
-    ndpi_file = Path(f"{LOG_DIR}/{select_folder}/ndpi/ndpi_summary.log")
-    ndpi_summary = ndpi(ndpi_file)
-
-    ndpi_json = Path(f"{LOG_DIR}/{select_folder}/ndpi/ndpi.json")
-    ndpi_full_df = ndpi_full(ndpi_json)
-
-    # SUMMARY
-    ######################################################
-
-   # get data suricata
-    suricata_file = f"{LOG_DIR}/{select_folder}/suricata/eve.json"
-
-    eve_file_suricata = Path(suricata_file).is_file()
-
-
-    if eve_file_suricata:
-        all_suricata_events, only_suricata_alert, suricata_alert_count = suricata(
-            suricata_file
-        )
-
-
-    # LOGS
-    ##################################
-    st.subheader(f"Logs pcap: {st.session_state.key}")
-    st.html("<hr></hr>")
-
-
-    if eve_file_suricata:
-        st.subheader("Suricata")
-
-        with st.expander("alert only", expanded=False):
-            st.dataframe(
-                only_suricata_alert,
-                height=700,
-            )
-
-        with st.expander("all event", expanded=False):
-            st.dataframe(all_suricata_events, height=700)
-
-    # ZEEK
     st.subheader("Zeek")
-    folder_zeek = Path(f"{LOG_DIR}/{select_folder}/zeek/")
+    for path in sorted((directory / "zeek").glob("*.log")):
+        table = read_source(path, read_json_log)
+        if table is not None:
+            with st.expander(f"{path.name} ({len(table)})"):
+                st.dataframe(table, height=700)
 
-    #zeek_logs = zeek(folder_zeek)
-    for log in zeek_logs:
-        file = log["file_name"]
-        df = log["df"]
-        with st.expander(f"{file} ({len(df)})", expanded=False):
-            st.dataframe(df, height=700)
+    st.subheader("Файлы")
+    files_section = st.expander("Извлечённые файлы", key=f"extracted_files:{selected}", on_change="rerun")
+    if files_section.open:
+        with files_section:
+            show_extracted_files(directory)
 
-    # nDPI
     st.subheader("nDPI")
-    with st.expander("nDPI json", expanded=False):
-        st.dataframe(ndpi_full_df)
-
-    with st.expander("nDPI summary", expanded=False):
-        st.code(ndpi_summary, language='text')
-
-
-
-
-else:
-    pass
+    folder = directory / "ndpi"
+    with st.expander("nDPI json"):
+        table = read_source(folder / "ndpi.json", read_json_log)
+        if table is not None:
+            st.dataframe(table)
+    with st.expander("nDPI summary"):
+        contents = read_source(folder / "ndpi_summary.log", read_text_log)
+        if contents is not None:
+            st.code(contents, language="text")
