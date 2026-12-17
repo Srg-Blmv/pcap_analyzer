@@ -3,6 +3,9 @@ import subprocess
 
 import streamlit as st
 
+from analysis_metrics import analysis_metrics
+from ui_theme import STAGE_LABELS, STATUS_LABELS, kpi_strip, status_badge
+
 
 @st.cache_data(show_spinner=False, max_entries=32)
 def capture_metadata(path, size, modified_ns):
@@ -47,11 +50,19 @@ def show_capture_overview(directory, manifest):
         pass
 
     stages = {name: result for name, result in manifest.get("stages", {}).items() if name != "input"}
-    with st.expander("Качество захвата и этапы анализа"):
+    metrics = analysis_metrics(directory, manifest)
+    headline = " · ".join(
+        f"{item['label']}: {'—' if item['value'] is None else item['value']}"
+        for item in metrics
+        if item["label"] in ("Алерты Suricata", "IOC Zeek", "Заражённые файлы")
+    )
+    with st.expander(f"Анализ · *{headline}*", key="capture_overview", icon=":material/fact_check:"):
+        with st.container(key="capture_metrics"):
+            kpi_strip(item for item in metrics if item["label"] != "Заражённые файлы")
         quality, tools = st.columns(2) if stages else (st.container(), None)
         with quality:
             if fields:
-                with st.container(horizontal=True, gap="small"):
+                with st.container(horizontal=True, gap="small", wrap=True, vertical_alignment="center"):
                     size = fields.get("File size", "").removesuffix(" bytes")
                     if size.isdecimal():
                         byte_count = int(size)
@@ -61,9 +72,9 @@ def show_capture_overview(directory, manifest):
                             size = f"{byte_count / 1024:.1f} КиБ"
                         else:
                             size = f"{byte_count} Б"
-                        st.badge(size, color="gray")
+                        st.badge(size, icon=":material/save:", color="gray")
                     if truncated:
-                        st.badge("Есть усечение", color="orange")
+                        status_badge("warning", "Есть усечение")
                     start = fields.get("Earliest packet time", "n/a")
                     end = fields.get("Latest packet time", "n/a")
                     st.caption("Период недоступен" if "n/a" in (start, end) else f"{start} → {end} UTC")
@@ -73,26 +84,13 @@ def show_capture_overview(directory, manifest):
                 st.caption("Метаданные захвата недоступны")
         if stages:
             with tools:
-                states = {
-                    "complete": ("готово", "green"),
-                    "failed": ("ошибка", "red"),
-                    "running": ("выполняется", "blue"),
-                    "skipped": ("пропущен", "gray"),
-                    "unknown": ("статус неизвестен", "orange"),
-                }
-                labels = {
-                    "suricata": "Suricata", "zeek": "Zeek",
-                    "clamav": "ClamAV", "ndpi": "nDPI", "summary": "Сводка", "tshark": "TShark",
-                }
-                with st.container(horizontal=True, gap="xxsmall", vertical_alignment="center"):
+                with st.container(horizontal=True, gap="xxsmall", wrap=True, vertical_alignment="center"):
                     for name, result in stages.items():
-                        label = labels.get(name, name)
+                        label = STAGE_LABELS.get(name, name)
                         status = result["status"]
-                        state, color = states.get(status, (status, "gray"))
                         detail = result.get("detail")
+                        state = STATUS_LABELS.get(status, status)
                         if name == "clamav" and detail == "Обнаружена угроза":
-                            st.badge(f"{label} · угроза", color="orange", help=detail)
-                        elif status == "complete":
-                            st.badge(label, color=color, icon=":material/check:", help=detail or state)
+                            status_badge("threat", f"{label} · Угроза", help=detail)
                         else:
-                            st.badge(f"{label} · {state}", color=color, help=detail)
+                            status_badge(status, f"{label} · {state}", help=detail)

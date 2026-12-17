@@ -13,6 +13,7 @@ LOG_DIR = Path("data")
 from analysis_summary import search_public_ip
 from suricata_alerts import group_suricata_alerts
 from analysis_ui import read_source, select_analysis
+from ui_theme import apply_theme
 
 # берем файл и возвращаем DF
 
@@ -508,7 +509,8 @@ def ftp_files(folder_zeek):
 
 # ========= MAIN ===============
 st.set_page_config(layout="wide")
-select_folder = select_analysis(LOG_DIR)
+apply_theme()
+select_folder = select_analysis(LOG_DIR, "Сводка")
 
 
 if select_folder != None:

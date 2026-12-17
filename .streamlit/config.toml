@@ -1,2 +1,97 @@
 [server]
 maxUploadSize = 1024
+
+[theme]
+baseFontSize = 15
+baseFontWeight = 400
+font = "'Fira Sans':https://fonts.googleapis.com/css2?family=Fira+Sans:wght@400;500;600;700&display=swap"
+headingFont = "'Fira Sans':https://fonts.googleapis.com/css2?family=Fira+Sans:wght@600;700&display=swap"
+codeFont = "'Fira Code':https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500&display=swap"
+codeFontSize = "0.88rem"
+baseRadius = "10px"
+buttonRadius = "8px"
+showWidgetBorder = true
+headingFontSizes = ["1.9rem", "1.42rem", "1.08rem", "0.96rem", "0.89rem", "0.82rem"]
+headingFontWeights = [600, 600, 600, 600, 600, 600]
+
+[theme.light]
+primaryColor = "#0A5CB8"
+backgroundColor = "#F4F6F8"
+secondaryBackgroundColor = "#E9EEF3"
+textColor = "#15212B"
+linkColor = "#0A5CB8"
+borderColor = "#C7D2DD"
+codeTextColor = "#15212B"
+codeBackgroundColor = "#E9EEF3"
+dataframeBorderColor = "#C7D2DD"
+dataframeHeaderBackgroundColor = "#E9EEF3"
+greenColor = "#0B7A44"
+greenBackgroundColor = "#E3F3EA"
+greenTextColor = "#0B6B3B"
+redColor = "#B42318"
+redBackgroundColor = "#FBE9E7"
+redTextColor = "#9B1C12"
+orangeColor = "#9A5B00"
+orangeBackgroundColor = "#FCEFDA"
+orangeTextColor = "#7A4F00"
+yellowColor = "#8A6A00"
+yellowBackgroundColor = "#FFF3CF"
+yellowTextColor = "#6E5300"
+blueColor = "#0A5CB8"
+blueBackgroundColor = "#E7F0FB"
+blueTextColor = "#0A4F9E"
+violetColor = "#5B3E9B"
+violetBackgroundColor = "#EFE9FB"
+violetTextColor = "#4E2F8A"
+grayColor = "#526170"
+grayBackgroundColor = "#E9EEF3"
+grayTextColor = "#40505F"
+chartCategoricalColors = ["#0A5CB8", "#0B7A5A", "#9A5B00", "#B42318", "#5B3E9B", "#0A7280", "#7A4E2D"]
+
+[theme.light.sidebar]
+backgroundColor = "#EEF2F6"
+secondaryBackgroundColor = "#E2E9F0"
+textColor = "#15212B"
+borderColor = "#C7D2DD"
+primaryColor = "#0A5CB8"
+
+[theme.dark]
+primaryColor = "#1F6FCB"
+backgroundColor = "#0C141C"
+secondaryBackgroundColor = "#131F2A"
+textColor = "#E8EFF5"
+linkColor = "#73B7FF"
+borderColor = "#2B3D4D"
+codeTextColor = "#E8EFF5"
+codeBackgroundColor = "#131F2A"
+dataframeBorderColor = "#2B3D4D"
+dataframeHeaderBackgroundColor = "#131F2A"
+greenColor = "#5BD3A0"
+greenBackgroundColor = "#113025"
+greenTextColor = "#7ADFAE"
+redColor = "#FF8A80"
+redBackgroundColor = "#3B1B1A"
+redTextColor = "#FF9E96"
+orangeColor = "#F0B35A"
+orangeBackgroundColor = "#382813"
+orangeTextColor = "#F5BD6E"
+yellowColor = "#E6C35C"
+yellowBackgroundColor = "#332B12"
+yellowTextColor = "#F0D77A"
+blueColor = "#73B7FF"
+blueBackgroundColor = "#132C45"
+blueTextColor = "#82C4FF"
+violetColor = "#B79CFF"
+violetBackgroundColor = "#2A2140"
+violetTextColor = "#C6B0FF"
+grayColor = "#A7B6C4"
+grayBackgroundColor = "#1E2B36"
+grayTextColor = "#B9C6D2"
+chartCategoricalColors = ["#6CB6FF", "#5BD3A0", "#F0B35A", "#FF8A80", "#B79CFF", "#5AD4E6", "#D8A47F"]
+
+[theme.dark.sidebar]
+backgroundColor = "#0A1118"
+secondaryBackgroundColor = "#101A24"
+textColor = "#E8EFF5"
+borderColor = "#2B3D4D"
+primaryColor = "#1F6FCB"

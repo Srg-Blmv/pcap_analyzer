@@ -13,11 +13,13 @@ import subprocess
 
 LOG_DIR = Path("data")
 from analysis_ui import read_source, select_analysis
+from ui_theme import apply_theme, kpi_strip, section
 
 
 # ========= MAIN ===============
 st.set_page_config(layout="wide")
-select_folder = select_analysis(LOG_DIR)
+apply_theme()
+select_folder = select_analysis(LOG_DIR, "Узлы")
 
 
 def get_ip_dialog(folder):
@@ -61,21 +63,23 @@ def get_ip_dialog(folder):
     return unique_all, uniq_vendor
 
 
-
 if select_folder != None:
     # get data zeek
     folder_tshark = Path(f"{LOG_DIR}/{select_folder}/tshark/")
 
-    st.subheader(f"Endpoints: {st.session_state.key}")
-    st.html("<hr></hr>")
-    #col1, col2, = st.columns(2, border=True)
-
-
-    ipv4_dialog, uniq_vendor= read_source(
+    ipv4_dialog, uniq_vendor = read_source(
         folder_tshark / "ipv4_dialog.csv", get_ip_dialog, folder_tshark, default=(None, None)
     )
     if ipv4_dialog is not None and uniq_vendor is not None:
-        st.badge(f"ip + mac  : {len(ipv4_dialog)}")
-        st.dataframe(ipv4_dialog)
-        st.badge(f"uniq mac vendor : {len(uniq_vendor)}")
-        st.dataframe(uniq_vendor)
+        kpi_strip([
+            {"label": "IP + MAC", "value": len(ipv4_dialog), "meta": "уникальных записей"},
+            {"label": "Производители MAC", "value": len(uniq_vendor), "meta": "уникальных"},
+        ])
+        with st.container(border=True):
+            section("IP-адреса и MAC")
+            st.dataframe(ipv4_dialog, hide_index=True)
+        with st.container(border=True):
+            section("Производители MAC")
+            st.dataframe(uniq_vendor, hide_index=True)
+    else:
+        st.info("Данные об узлах не найдены.", icon=":material/inbox:")

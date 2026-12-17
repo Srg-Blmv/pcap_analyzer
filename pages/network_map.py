@@ -11,16 +11,44 @@ LOG_DIR = Path("data")
 MAX_EDGES = 200
 from analysis_ui import investigation_filters, read_source, select_analysis
 from investigation import predicates
+from ui_theme import apply_theme, get_tokens, section
 
-st.set_page_config(layout="wide")
+
 # static Graf
 
 
 def graf(connections, name, rank):
+    tokens = get_tokens()
     dot = graphviz.Digraph()
     # TB = слева на право
     # LR = cверху в низ
-    dot.attr(label=name, labelloc='t', rankdir=rank,  rank='same')
+    dot.attr(
+        label=name,
+        labelloc='t',
+        rankdir=rank,
+        rank='same',
+        bgcolor='transparent',
+        fontname='Fira Sans',
+        fontcolor=tokens['text'],
+        fontsize='14',
+    )
+    dot.attr(
+        'node',
+        shape='circle',
+        style='filled',
+        color=tokens['node_border'],
+        fillcolor=tokens['node_fill'],
+        fontcolor=tokens['text'],
+        fontname='Fira Sans',
+        fontsize='11',
+    )
+    dot.attr(
+        'edge',
+        color=tokens['edge'],
+        fontcolor=tokens['muted'],
+        fontname='Fira Sans',
+        fontsize='10',
+    )
     for _, row in connections.iterrows():
         if len(row['id.resp_p']) > 3:
             port = (
@@ -44,58 +72,11 @@ def dinamic_graf():
 
     net_udp = Network(directed=True, neighborhood_highlight=True)
 
-#     options = {
-#         "layout": {
-#             "hierarchical": {
-#                 "enabled": True,
-#                 "direction": "UD",
-#                 "sortMethod": "directed",  # СМЕНИТЕ на "hubsize" — группирует хабы, сокращает treeSpacing в широких графах
-#                 "levelSeparation": 80,
-#                 "nodeSpacing": 170,
-#                 "treeSpacing": 140,
-#                 "blockShifting": True,       # ✅ Сдвигает блоки узлов для коротких рёбер
-#                 "edgeMinimization": True,    # ✅ Минимизирует длины рёбер математически
-#                 "parentCentralization": True, # ✅ Централизует детей к родителям
-#                 "shakeTowards": "leaves"  #  Встряхивает листья вверх, сжимая дерево
-#             }
-#         },
-#         "edges": {
-#             "length": 150,           # Фиксированная длина рёбер
-#             "smooth": True
-#         },
-#         "nodes": {
-#             "shape": "dot",
-#             "size": 12,  # Уменьшаем размер узлов
-#             "font": {"size": 10}  # Уменьшаем шрифт
-#         },
-#         "physics": {
-#             "enabled": False  # Отключаем физику для стабильного иерархического вида
-#         }
-#     }
     options = {
         "nodes": {"shape": "dot", "size": 18, "font": {"size": 14}},
         "edges": {"font": {"size": 14}, "length": 400},
         "interaction": {"dragNodes": True},
         "physics": {"enabled": False}
-        # "physics": {
-        #     "barnesHut": {
-        #         "theta": 0.55,
-        #         "gravitationalConstant": -35100,
-        #         "centralGravity": 0,
-        #         "springLength": 0,
-        #         "damping": 1
-        #     },
-        #     "maxVelocity": 125,
-        #     "minVelocity": 0.75,
-        #     "timestep": 1,
-        #     "wind": {
-        #         "y": 0.4
-        #     }
-        # },
-        # "configure": {
-        #     "enabled": True,
-        #     #            "filter": ["physics"]
-        # }
     }
 
     net_tcp.set_options(json.dumps(options))
@@ -121,7 +102,7 @@ def dinamic_graf():
             row['id.orig_h'],
             row['id.resp_h'],
             title=f"port: {port}",
-            smooth={"type": "continuous"},  # , "roundness": 0.1},
+            smooth={"type": "continuous"},
             label=str(port),
         )
 
@@ -136,7 +117,7 @@ def dinamic_graf():
             row['id.orig_h'],
             row['id.resp_h'],
             title=f"port: {port}",
-            smooth={"type": "continuous"},  # , "roundness": 0.1},
+            smooth={"type": "continuous"},
             label=str(port),
         )
     net_tcp.write_html('net_tcp_work.html')
@@ -144,13 +125,9 @@ def dinamic_graf():
 
     HtmlFile_tcp = open("net_tcp_work.html", "r", encoding="utf-8")
     HtmlFile_udp = open("net_udp_work.html", "r", encoding="utf-8")
-    st.header("TCP")
-    st.html("<hr></hr>")
-    # , scrolling=False)
+    section("TCP")
     st.components.v1.html(HtmlFile_tcp.read(), height=700)
-    st.header("UDP")
-    st.html("<hr></hr>")
-    # , scrolling=False)
+    section("UDP")
     st.components.v1.html(HtmlFile_udp.read(), height=700)
 
 
@@ -160,6 +137,7 @@ def graph_download_buttons(dot, name):
         data=lambda: dot.pipe(format="svg"),
         file_name=f"{name.lower()}_network.svg",
         mime="image/svg+xml",
+        icon=":material/download:",
         on_click="ignore",
     )
     st.download_button(
@@ -167,6 +145,7 @@ def graph_download_buttons(dot, name):
         data=lambda: dot.pipe(format="pdf"),
         file_name=f"{name.lower()}_network.pdf",
         mime="application/pdf",
+        icon=":material/download:",
         on_click="ignore",
     )
 
@@ -185,16 +164,11 @@ def connections(path, filters):
         """, [str(path), *params]).df()
 
 
-
-
-
 st.set_page_config(layout="wide")
-select_folder = select_analysis(LOG_DIR)
+apply_theme()
+select_folder = select_analysis(LOG_DIR, "Карта сети")
 
-
-
-# static_graf = st.checkbox("Static Graf", value=True)
-st.caption("Если коннектов много, то отображение работает медленно и нужно использовать LR.")
+st.caption("Если соединений много, отрисовка может быть медленной — используйте направление LR.")
 
 if select_folder != None:
     zeek_con = Path(f'{LOG_DIR}/{select_folder}/zeek/conn.log')
@@ -216,42 +190,37 @@ if select_folder != None:
         gr_udp = only_udp.groupby(['id.orig_h', 'id.resp_h']).agg(
             {'id.resp_p': lambda ports: sorted(ports.dropna().tolist())}).reset_index()
 
+        with st.container(border=True):
+            section("Управление и экспорт")
+            with st.container(horizontal=True, wrap=True, gap="medium", vertical_alignment="bottom"):
+                rank = st.radio(
+                    "Направление графа",
+                    ["TB", "LR"],
+                    horizontal=True,
+                    captions=[
+                        "сверху вниз",
+                        "слева направо",
+                    ],
+                )
+            st.caption(
+                f"Связи на карте: TCP {min(len(gr_tcp), MAX_EDGES)} из {len(gr_tcp)}, "
+                f"UDP {min(len(gr_udp), MAX_EDGES)} из {len(gr_udp)}."
+            )
+            dot_tcp = graf(gr_tcp.head(MAX_EDGES), "IPv4 TCP", rank)
+            dot_udp = graf(gr_udp.head(MAX_EDGES), "IPv4 UDP", rank)
+            with st.container(horizontal=True, wrap=True, gap="small", vertical_alignment="center"):
+                graph_download_buttons(dot_tcp, "TCP")
+                graph_download_buttons(dot_udp, "UDP")
+            with st.container(horizontal=True, wrap=True, gap="small"):
+                show_tcp = st.button("Отобразить TCP граф", icon=":material/hub:", type="primary")
+                show_udp = st.button("Отобразить UDP граф", icon=":material/hub:")
 
-        rank = st.radio(
-            "направление графа",
-            ["TB", "LR"],
-            captions=[
-                "cверху в низ",
-                "слева на право"
-            ],
-        )
+        if show_tcp:
+            section("TCP")
+            st.graphviz_chart(dot_tcp, width="stretch")
 
-
-        st.caption(
-            f"Связи на карте: TCP {min(len(gr_tcp), MAX_EDGES)} из {len(gr_tcp)}, "
-            f"UDP {min(len(gr_udp), MAX_EDGES)} из {len(gr_udp)}."
-        )
-        dot_tcp = graf(gr_tcp.head(MAX_EDGES), "IPv4 TCP", rank)
-        dot_udp = graf(gr_udp.head(MAX_EDGES), "IPv4 UDP", rank)
-
-
-
-
-
-        with st.container(horizontal=True, wrap=False):
-             graph_download_buttons(dot_tcp, "TCP")
-             graph_download_buttons(dot_udp, "UDP")
-
-
-
-
-        if st.button("Отобразить TCP граф"):
-            st.header("TCP")
-            st.html("<hr></hr>")
-            st.graphviz_chart(dot_tcp)
-
-
-        if st.button("Отобразить UDP граф"):
-            st.header("UDP")
-            st.html("<hr></hr>")
-            st.graphviz_chart(dot_udp)
+        if show_udp:
+            section("UDP")
+            st.graphviz_chart(dot_udp, width="stretch")
+    elif df is not None:
+        st.info("Связи по выбранным фильтрам не найдены.", icon=":material/inbox:")

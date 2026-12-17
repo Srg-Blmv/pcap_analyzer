@@ -1,31 +1,81 @@
 from pathlib import Path
 from datetime import datetime, timezone
+from html import escape
 
 import streamlit as st
 
 from analysis_run import load_manifest
+from capture_quality import show_capture_overview
+from ui_theme import STAGE_LABELS, STATUS_LABELS, section, status_badge
 
 
-def investigation_filters(page, analysis_id, title, fields=("ip", "protocol", "from", "to", "severity")):
+def investigation_filters(
+    page,
+    analysis_id,
+    title,
+    fields=("ip", "protocol", "from", "to", "severity"),
+    expander=False,
+):
+    if not fields:
+        return {}
     key = f"filters:{analysis_id}"
     saved = st.session_state.setdefault(key, {})
     labels = {
         "ip": "IP", "protocol": "Протокол", "from": "С (UTC)",
-        "to": "По (UTC)", "severity": "Severity",
+        "to": "По (UTC)", "severity": "Критичность",
     }
+    placeholders = {
+        "ip": "Например, 10.0.0.1",
+        "protocol": "tcp / udp",
+        "from": "ГГГГ-ММ-ДД ЧЧ:ММ",
+        "to": "ГГГГ-ММ-ДД ЧЧ:ММ",
+        "severity": "Целое число",
+    }
+    widths = {"ip": 170, "protocol": 145, "from": 190, "to": 190, "severity": 130}
+    widget_keys = {field: f"{page}:{key}:{field}" for field in fields}
+    pending_reset = f"reset:{page}:{key}"
+    if st.session_state.pop(pending_reset, False):
+        saved.clear()
+        for widget in widget_keys.values():
+            st.session_state[widget] = ""
+    for field, widget in widget_keys.items():
+        if widget not in st.session_state:
+            st.session_state[widget] = saved.get(field, "")
 
-    def update(field, widget):
-        st.session_state[key][field] = st.session_state[widget].strip()
-
-    if not fields:
-        return {}
-    with st.expander(title):
-        for field, column in zip(fields, st.columns(len(fields), gap="small")):
-            widget = f"{page}:{key}:{field}"
-            if widget not in st.session_state:
-                st.session_state[widget] = saved.get(field, "")
-            column.text_input(labels[field], key=widget, on_change=update, args=(field, widget),
-                              placeholder="ГГГГ-ММ-ДД ЧЧ:ММ" if field in {"from", "to"} else None)
+    if expander:
+        box = st.expander(
+            title,
+            icon=":material/filter_alt:",
+            key=f"filters_box:{page}:{analysis_id}",
+            on_change="rerun",
+        )
+    else:
+        box = st.container(border=True)
+    with box:
+        if not expander:
+            section(title)
+        with st.form(f"filters_form:{page}:{analysis_id}", border=False):
+            with st.container(horizontal=True, wrap=True, gap="small", vertical_alignment="bottom"):
+                for field in fields:
+                    st.text_input(
+                        labels[field],
+                        key=widget_keys[field],
+                        placeholder=placeholders.get(field),
+                        width=widths.get(field, 160),
+                    )
+            with st.container(horizontal=True, wrap=True, gap="small"):
+                applied = st.form_submit_button(
+                    "Применить", type="primary", icon=":material/filter_alt:"
+                )
+                reset = st.form_submit_button(
+                    "Сбросить", icon=":material/restart_alt:"
+                )
+            if reset:
+                st.session_state[pending_reset] = True
+                st.rerun()
+            if applied:
+                for field, widget in widget_keys.items():
+                    saved[field] = st.session_state[widget].strip()
 
     values = {field: saved.get(field) for field in fields}
     try:
@@ -38,12 +88,15 @@ def investigation_filters(page, analysis_id, title, fields=("ip", "protocol", "f
         if values.get("severity"):
             values["severity"] = int(values["severity"])
     except ValueError:
-        st.error("Проверьте диапазон времени ISO 8601 и целое значение severity.")
+        st.error(
+            "Проверьте диапазон времени ISO 8601 и целое значение критичности.",
+            icon=":material/error:",
+        )
         return None
     return values
 
 
-def select_analysis(root):
+def select_analysis(root, title):
     choices = {}
     if root.is_dir():
         for directory in sorted(root.iterdir()):
@@ -64,18 +117,30 @@ def select_analysis(root):
 
     options = list(choices)
     previous = st.session_state.get("key")
-    selected = st.selectbox("Анализ", options, index=options.index(previous)
-                            if previous in choices else None, format_func=label, key="analysis_picker")
+    with st.container(key="summary_header", gap="xxsmall"):
+        st.html(f'<h1 class="pcap-results-title">{escape(title)}</h1>')
+        selected = st.selectbox(
+            "Файл PCAP",
+            options,
+            index=options.index(previous) if previous in choices else None,
+            format_func=label,
+            key="analysis_picker",
+            placeholder="Выберите захват" if options else "Нет сохранённых захватов",
+        )
     st.session_state.key = selected
     st.session_state.analysis_selection = (root / selected, choices[selected]) if selected else None
     if selected is None:
-        st.info("Выберите сохранённый анализ.")
         return None
     manifest = choices[selected]
     if manifest:
         for name, result in manifest.get("stages", {}).items():
             if result["status"] in {"failed", "skipped", "running", "unknown"}:
-                st.caption(f"{name} · {result['status']} · {result.get('detail') or ''}")
+                status = result["status"]
+                text = f"{STAGE_LABELS.get(name, name)} · {STATUS_LABELS.get(status, status)}"
+                if result.get("detail"):
+                    text += f" · {result['detail']}"
+                status_badge(status, text)
+    show_capture_overview(root / selected, manifest or {})
     return selected
 
 
@@ -99,11 +164,11 @@ def read_source(path, reader, *args, default=None):
             return default
         result = reader(*args) if args else reader(path)
         if result is None:
-            st.warning(f"{path.name} · ошибка чтения")
+            st.warning(f"{path.name} · ошибка чтения", icon=":material/warning:")
             return default
         if getattr(result, "empty", False):
             st.caption(f"{path.name} · нет событий")
         return result
     except Exception as error:
-        st.warning(f"{path.name} · ошибка чтения: {error}")
+        st.warning(f"{path.name} · ошибка чтения: {error}", icon=":material/warning:")
         return default
