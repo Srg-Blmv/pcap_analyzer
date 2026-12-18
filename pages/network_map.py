@@ -217,10 +217,10 @@ if select_folder != None:
 
         if show_tcp:
             section("TCP")
-            st.graphviz_chart(dot_tcp, width="stretch")
+            st.graphviz_chart(dot_tcp, width="content")
 
         if show_udp:
             section("UDP")
-            st.graphviz_chart(dot_udp, width="stretch")
+            st.graphviz_chart(dot_udp, width="content")
     elif df is not None:
         st.info("Связи по выбранным фильтрам не найдены.", icon=":material/inbox:")
