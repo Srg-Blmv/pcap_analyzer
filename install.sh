@@ -63,8 +63,6 @@ start_container suricata "$suricata_image" /tmp -v "$project_dir/suricata_conf:/
 start_container zeek "$zeek_image" /pcap -v "$project_dir/zeek_conf:/opt" "$zeek_image" sleep infinity
 start_container clamav "$clamav_image" /tmp "$clamav_image" sleep infinity
 
-docker exec zeek zkg refresh
-docker exec zeek zkg install zeek/foxio/ja4 --force
 docker exec suricata suricata-update update-sources
 for source in et/open abuse.ch/sslbl-ja3 abuse.ch/sslbl-blacklist abuse.ch/feodotracker \
     abuse.ch/urlhaus tgreen/hunting etnetera/aggressive pawpatrules ptrules/open \
