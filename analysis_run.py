@@ -1,6 +1,7 @@
 import fcntl
 import json
 import os
+import subprocess
 import time
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -11,6 +12,8 @@ from pt_fusion import saved_feeds
 
 MANIFEST = "analysis.json"
 RUN_LOCK = ".analysis.lock"
+SURICATA_EXEC = ["docker", "exec", "--user", "0:0", "suricata"]
+SURICATA_SOCKET = "/var/run/suricata/suricata-command.socket"
 
 
 class SuricataStateUnknown(RuntimeError):
@@ -64,7 +67,6 @@ def run_analysis(root, original_name, source, *, on_stage=None):
 
 def _run_analysis(directory, manifest, source, on_stage):
     import shutil
-    import subprocess
 
     directory = directory.resolve()
     capture = directory / manifest["input"]
@@ -113,16 +115,14 @@ def _run_analysis(directory, manifest, source, on_stage):
     def suricata():
         output = directory / "suricata"
         output.mkdir()
-        container = ["docker", "exec", "--user", "0:0", "suricata"]
-        socket = "/var/run/suricata/suricata-command.socket"
         pcap = f"{docker_tmp}/{capture.name}"
         log_dir = f"{docker_tmp}/suricata"
 
         with (directory / "suricata-process.log").open("w", encoding="utf-8") as log:
             def request(query, *, record=False):
                 result = subprocess.run(
-                    [*container, "suricatasc", "-c", query, socket],
-                    capture_output=True, text=True, timeout=5,
+                    [*SURICATA_EXEC, "suricatasc", "-c", query, SURICATA_SOCKET],
+                    capture_output=True, text=True, timeout=15,
                 )
                 if record or result.returncode or result.stderr:
                     log.write(result.stdout + result.stderr)
@@ -143,10 +143,16 @@ def _run_analysis(directory, manifest, source, on_stage):
             try:
                 request(f"pcap-file {pcap} {log_dir}", record=True)
                 while True:
-                    # Check the queue first so a file that starts between queries stays visible.
-                    queued = request("pcap-file-list")["files"]
-                    if pcap not in queued and request("pcap-current") != pcap:
-                        break
+                    try:
+                        # Check the queue first so a file that starts between queries stays visible.
+                        queued = request("pcap-file-list")["files"]
+                        if pcap not in queued and request("pcap-current") != pcap:
+                            break
+                    except subprocess.TimeoutExpired as error:
+                        log.write(f"{error}\n")
+                        log.flush()
+                        if time.monotonic() >= deadline:
+                            raise
                     if time.monotonic() >= deadline:
                         raise RuntimeError("Истекло время ожидания обработки PCAP в Suricata")
                     time.sleep(0.5)
@@ -158,7 +164,7 @@ def _run_analysis(directory, manifest, source, on_stage):
                 raise SuricataStateUnknown(f"Состояние задания Suricata неизвестно: {error}") from error
 
         command(
-            [*container, "chown", "-R", output_owner, log_dir],
+            [*SURICATA_EXEC, "chown", "-R", output_owner, log_dir],
             directory / "suricata-ownership.log", docker=True,
         )
         eve = output / "eve.json"
@@ -307,12 +313,30 @@ def load_manifest(directory):
     return manifest
 
 
+def _can_check_suricata_before_removal(manifest):
+    stages = manifest.get("stages", {})
+    suricata = stages.get("suricata", {})
+    detail = suricata.get("detail") or ""
+    # Older manifests only identify the timed-out command in the error text.
+    return (
+        manifest.get("status") == "partial"
+        and manifest.get("input") in {"capture.pcap", "capture.pcapng"}
+        and suricata.get("status") == "unknown"
+        and (
+            ("timed out" in detail and ("'pcap-file-list'" in detail or "'pcap-current'" in detail))
+            or "Истекло время ожидания обработки PCAP в Suricata" in detail
+        )
+        and all(stages.get(name, {}).get("status") in {"complete", "skipped"}
+                for name in ("zeek", "clamav"))
+    )
+
+
 def can_remove_analysis(manifest, run_id):
     return (
         isinstance(manifest, dict)
         and manifest.get("id") == run_id
         and manifest.get("status") in {"complete", "partial", "failed", "interrupted"}
-        and manifest.get("safe_to_delete", True)
+        and (manifest.get("safe_to_delete", True) or _can_check_suricata_before_removal(manifest))
     )
 
 
@@ -325,8 +349,33 @@ def remove_analysis(root, run_id):
         raise ValueError("Недопустимый каталог анализа")
     if directory.name != run_id or (directory / MANIFEST).is_symlink():
         raise ValueError("Недопустимый идентификатор анализа")
-    if not can_remove_analysis(load_manifest(directory), run_id):
+    manifest = load_manifest(directory)
+    if not can_remove_analysis(manifest, run_id):
         raise ValueError("Завершение анализа не подтверждено")
+    if not manifest.get("safe_to_delete", True):
+        pcap = f"/tmp/{directory.name}/{manifest['input']}"
+
+        def request(query):
+            output = subprocess.run(
+                [*SURICATA_EXEC, "suricatasc", "-c", query, SURICATA_SOCKET],
+                capture_output=True, text=True, timeout=15, check=True,
+            )
+            response = json.loads(output.stdout)
+            if response["return"] != "OK":
+                raise ValueError(response["message"])
+            return response["message"]
+
+        try:
+            queued = request("pcap-file-list")["files"]
+            if not isinstance(queued, list):
+                raise ValueError("Некорректный список PCAP")
+            current = request("pcap-current")
+            if not isinstance(current, str):
+                raise ValueError("Некорректный ответ о текущем PCAP")
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError) as error:
+            raise ValueError(f"Не удалось проверить состояние Suricata: {error}") from error
+        if pcap in queued or current == pcap:
+            raise ValueError("Suricata ещё обрабатывает этот PCAP или он находится в очереди")
     for folder, _, _ in os.walk(directory):
         if not os.access(folder, os.R_OK | os.W_OK | os.X_OK):
             raise PermissionError(f"Нет прав для удаления каталога: {folder}")
